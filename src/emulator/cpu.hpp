@@ -250,8 +250,10 @@ namespace emulator
                 {
                     if (pcTransfer)
                     {
-                        assert((m_regSet.spsr() & 0x1F) == 0 && "LDM invalid mode change");
-                        m_regSet.m_cpsr = m_regSet.spsr();
+                        assert(((m_regSet.spsr() >> 4) & 1) == 1 && "LDM invalid mode change");
+
+                        // T bit must be preserved -- BX can only change CPU state
+                        m_regSet.m_cpsr = m_regSet.spsr() & ~0x00000020;
                     }
                 }
             }
@@ -437,6 +439,7 @@ namespace emulator
                 case 0xD: // MOV (move) ; Rd = Op2
                 {
                     assert(rn == 0 && "decoder bug");
+
                     m_regSet[rd] = op2;
                     break;
                 }
@@ -459,6 +462,7 @@ namespace emulator
                 if constexpr (t_S)
                 {
                     assert((m_regSet.m_cpsr & 0x1F) != 0x10 && "data processing PSR transfer should NOT be used in User mode");
+
                     assert(false && "TODO");
                 }
                 // PC update, flush pipeline
@@ -472,7 +476,7 @@ namespace emulator
         }
 
         // https://mgba-emu.github.io/gbatek/#opcode-format-2
-        template <bool t_imm, bool t_psr, bool t_opcode>
+        template <bool t_imm, bool t_spsr, bool t_opcode>
         int psrTransfer(std::uint32_t p_instr) noexcept
         {
             assert(((p_instr >> 26) & 3) == 0 && "decoder bug");
@@ -496,13 +500,12 @@ namespace emulator
                 else
                 {
                     assert(((p_instr >> 4) & 0xFF) == 0 && "decoder bug");
+                    assert((p_instr & 0xF) != 15 && "r15 must NOT be specified as a source register");
 
-                    int rm = p_instr & 0xF;
-                    assert(rm != 15 && "r15 must NOT be specified as a source register");
-                    operand = m_regSet[rm];
+                    operand = m_regSet[p_instr & 0xF];
                 }
 
-                std::uint32_t& psr = t_psr ? m_regSet.spsr() : m_regSet.m_cpsr;
+                std::uint32_t& psr = t_spsr ? m_regSet.spsr() : m_regSet.m_cpsr;
 
                 if (writeFlags)
                 {
@@ -512,9 +515,20 @@ namespace emulator
 
                 if (writeControl && (m_regSet.m_cpsr & 0x1F) != 0x10)
                 {
-                    // control bits can only be changed in non User mode and T bit must be preserved
-                    psr &= ~0x000000DF;
-                    psr |= operand & 0x000000DF;
+                    // control bits can only be written to in non User mode
+                    assert(((psr >> 4) & 1) == 1 && "invalid PSR mode bits");
+
+                    if constexpr (t_spsr)
+                    {
+                        psr &= ~0x000000FF;
+                        psr |= operand & 0x000000FF;
+                    }
+                    else
+                    {
+                        // T bit in CPSR must be preserved -- BX can only change CPU state
+                        psr &= ~0x000000DF;
+                        psr |= operand & 0x000000DF;
+                    }
                 }
             }
             else
@@ -529,6 +543,94 @@ namespace emulator
             }
 
             m_regSet[15] += 4;
+            return 1;
+        }
+
+        template <bool t_pre, bool t_up, bool t_imm, bool t_wb, bool t_load, int t_opcode>
+        int memoryDataTransfer(std::uint32_t p_instr) noexcept
+        {
+            static_assert(t_opcode != 0 && "decoder bug");
+            static_assert(t_pre == 1 || (t_wb == 0 && "decoder bug"));
+            assert(((p_instr >> 25) & 7) == 0 && "decoder bug");
+            assert(((p_instr >> 7) & 1) == 1 && "decoder bug");
+            assert(((p_instr >> 4) & 1) == 1 && "decoder bug");
+
+            int rd = (p_instr >> 12) & 0xF;
+            int rn = (p_instr >> 16) & 0xF;
+
+            assert(rn != 15 || t_wb == 0 && "writeback must NOT be specified if r15 is specified as the base register");
+
+            // if rn==15 the result should be PC+8
+            std::uint32_t baseAddr = m_regSet[rn];
+            std::uint32_t offset;
+
+            if constexpr (t_imm)
+            {
+                offset = ((p_instr >> 4) & 0xF0) | (p_instr & 0xF);
+            }
+            else
+            {
+                assert(((p_instr >> 8) & 0xF) == 0 && "decoder bug");
+                assert((p_instr & 0xF) != 15 && "r15 must NOT be specified as the register offset");
+
+                offset = m_regSet[p_instr & 0xF];
+            }
+
+            bool pcTransfer = false;
+
+            // incremented early so if rd==15 the result will be PC+12
+            m_regSet[15] += 4;
+
+            if constexpr (t_load)
+            {
+                switch (t_opcode)
+                {
+                    case 1:
+                    {
+                        assert(false && "STRH");
+                        break;
+                    }
+                    case 2:
+                    {
+                        assert(false && "LDRD");
+                        pcTransfer = rd == 15;
+                        break;
+                    }
+                    case 3:
+                    {
+                        assert(false && "STRD");
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                switch (t_opcode)
+                {
+                    case 1:
+                    {
+                        assert(false && "LDRH");
+                        break;
+                    }
+                    case 2:
+                    {
+                        assert(false && "LDRSB");
+                        break;
+                    }
+                    case 3:
+                    {
+                        assert(false && "LDRSH");
+                        break;
+                    }
+                }
+                pcTransfer = rd == 15;
+            }
+
+            if (pcTransfer)
+            {
+                // PC update, flush pipeline
+                flushPipeline<std::uint32_t>();
+            }
             return 1;
         }
 
@@ -620,11 +722,25 @@ namespace emulator
             */
             template for (constexpr std::uint16_t hash : std::ranges::views::iota(0, 4096))
             {
-                // constexpr switch in C++29 ;-;
+                // TODO: constexpr switch in C++29 ;-;
 
                 if constexpr ((hash >> 9) == 0b000)
                 {
-                    if constexpr (((hash >> 7) & 3) == 0b10)
+                    if constexpr ((hash & 0x1F) == 0b11111)
+                    {
+                        lut[hash] = &CPU::memoryDataTransfer<
+                            (hash >> 8) & 1,
+                            (hash >> 7) & 1,
+                            (hash >> 6) & 1,
+                            (hash >> 5) & 1,
+                            (hash >> 4) & 1,
+                            (hash >> 1) & 3
+                        >;
+                    }
+
+                    // TODO
+
+                    else if constexpr (((hash >> 7) & 3) == 0b10)
                     {
                         if constexpr (((hash >> 4) & 3) == 0b00)
                         {
