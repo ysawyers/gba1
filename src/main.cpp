@@ -1,27 +1,24 @@
-#include "emulator/emulator.hpp"
-
 #include <print>
+
+#include "gui/gui.hpp"
 
 
 int main([[maybe_unused]] int argc, char** argv)
 {
     try
     {
-        emulator::Emulator emulator;
-
-        emulator.readFile(argv[1]);
-        emulator.renderFrame();
-
+        gui::Window application;
+        application.launchInstance();
         return EXIT_SUCCESS;
     }
     catch (const std::exception& e)
     {
-        std::println(stderr, "ERROR: {}", e.what());
+        std::println(stderr, "[gba] crashed with exception: ", e.what());
         return EXIT_FAILURE;
     }
     catch (...)
     {
-        std::println(stderr, "ERROR: unknown exception");
+        std::println(stderr, "[gba] crashed with unknown exception");
         return EXIT_FAILURE;
     }
 }

@@ -11,8 +11,12 @@
 
 namespace emulator
 {
+    class Disassembler;
+
     class CPU
     {
+        friend Disassembler;
+
     public:
         CPU(Memory& p_memory) : m_memory(p_memory), m_regSet(), m_pipeline() {}
 
@@ -234,11 +238,11 @@ namespace emulator
                     if constexpr (t_pre)
                     {
                         baseAddr += 4;
-                        m_regSet[reg] = m_memory.read<std::uint32_t>(baseAddr);
+                        m_regSet[reg] = m_memory.read<std::uint32_t>(baseAddr & ~3);
                     }
                     else
                     {
-                        m_regSet[reg] = m_memory.read<std::uint32_t>(baseAddr);
+                        m_regSet[reg] = m_memory.read<std::uint32_t>(baseAddr & ~3);
                         baseAddr += 4;
                     }
                     transferList &= transferList - 1;
@@ -283,11 +287,11 @@ namespace emulator
                         if constexpr (t_pre)
                         {
                             baseAddr += 4;
-                            m_memory.write<std::uint32_t>(baseAddr, m_regSet[rn]);
+                            m_memory.write<std::uint32_t>(baseAddr & ~3, m_regSet[rn]);
                         }
                         else
                         {
-                            m_memory.write<std::uint32_t>(baseAddr, m_regSet[rn]);
+                            m_memory.write<std::uint32_t>(baseAddr & ~3, m_regSet[rn]);
                             baseAddr += 4;
                         }
                         transferList &= transferList - 1;
@@ -301,11 +305,11 @@ namespace emulator
                     if constexpr (t_pre)
                     {
                         baseAddr += 4;
-                        m_memory.write<std::uint32_t>(baseAddr, m_regSet[reg]);
+                        m_memory.write<std::uint32_t>(baseAddr & ~3, m_regSet[reg]);
                     }
                     else
                     {
-                        m_memory.write<std::uint32_t>(baseAddr, m_regSet[reg]);
+                        m_memory.write<std::uint32_t>(baseAddr & ~3, m_regSet[reg]);
                         baseAddr += 4;
                     }
                     transferList &= transferList - 1;
@@ -558,7 +562,7 @@ namespace emulator
             int rd = (p_instr >> 12) & 0xF;
             int rn = (p_instr >> 16) & 0xF;
 
-            assert(rn != 15 || t_wb == 0 && "writeback must NOT be specified if r15 is specified as the base register");
+            assert(rn != 15 || (t_wb == 0 && "writeback must NOT be specified if r15 is specified as the base register"));
 
             // if rn==15 the result should be PC+8
             std::uint32_t baseAddr = m_regSet[rn];
@@ -581,7 +585,31 @@ namespace emulator
             // incremented early so if rd==15 the result will be PC+12
             m_regSet[15] += 4;
 
+            (void)baseAddr;
+
             if constexpr (t_load)
+            {
+                switch (t_opcode)
+                {
+                    case 1:
+                    {
+                        assert(false && "LDRH");
+                        break;
+                    }
+                    case 2:
+                    {
+                        assert(false && "LDRSB");
+                        break;
+                    }
+                    case 3:
+                    {
+                        assert(false && "LDRSH");
+                        break;
+                    }
+                }
+                pcTransfer = rd == 15;
+            }
+            else
             {
                 switch (t_opcode)
                 {
@@ -603,27 +631,100 @@ namespace emulator
                     }
                 }
             }
+
+            if (pcTransfer)
+            {
+                // PC update, flush pipeline
+                flushPipeline<std::uint32_t>();
+            }
+            return 1;
+        }
+
+        // https://mgba-emu.github.io/gbatek/#opcode-format-3
+        template <
+            bool t_regShiftedImm,
+            bool t_pre,
+            bool t_up,
+            bool t_byteTransfer,
+            bool t_wb,
+            bool t_load,
+            ShiftType t_shiftType
+        >
+        int singleDataTransfer(std::uint32_t p_instr) noexcept
+        {
+            static_assert(t_pre == 1 || (t_wb == 0 && "decoder bug"));
+            assert(((p_instr >> 26) & 3) == 0b01 && "decoder bug");
+
+            int rn = (p_instr >> 16) & 0xF;
+            int rd = (p_instr >> 12) & 0xF;
+
+            assert(rn != 15 || (t_wb == 0 && "writeback must NOT be specified if r15 is specified as the base register"));
+
+            // if rn==15 the result should be PC+8
+            std::uint32_t baseAddr = m_regSet[rn];
+            std::uint32_t offset;
+
+            if constexpr (t_regShiftedImm)
+            {
+                assert(((p_instr >> 4) & 1) == 0 && "decoder bug");
+                // TODO: use barrel shifter here
+                // TODO: rm (shifted register) should NOT be r15
+                // TODO:  a post-indexed LDR or STR where Rm is the same register as Rn should not be used.
+                assert(false && "register shifted immediate single data transfer");
+            }
             else
             {
-                switch (t_opcode)
+                offset = p_instr & 0xFFF;
+            }
+
+            std::uint32_t transferAddr = baseAddr;
+            bool pcTransfer = false;
+
+            if constexpr (t_pre)
+            {
+                transferAddr = t_up ? transferAddr + offset : transferAddr - offset;
+            }
+
+            // incremented early so if rd==15 the result will be PC+12
+            m_regSet[15] += 4;
+
+            if constexpr (t_load)
+            {
+                if constexpr (t_byteTransfer)
                 {
-                    case 1:
-                    {
-                        assert(false && "LDRH");
-                        break;
-                    }
-                    case 2:
-                    {
-                        assert(false && "LDRSB");
-                        break;
-                    }
-                    case 3:
-                    {
-                        assert(false && "LDRSH");
-                        break;
-                    }
+                    assert(false && "LDR byte transfer");
+                }
+                else
+                {
+                    // https://mgba-emu.github.io/gbatek/#mis-aligned-ldrswp-rotated-read
+                    m_regSet[rd] = ror(m_memory.read<std::uint32_t>(transferAddr & ~3), (transferAddr & 3) * 8);
                 }
                 pcTransfer = rd == 15;
+            }
+            else
+            {
+                if constexpr (t_byteTransfer)
+                {
+                    assert(false && "STR byte transfer");
+                }
+                else
+                {
+                    assert(false && "STR");
+                }
+            }
+
+            // when post-indexing is enabled writeback ALWAYS occurs
+            if constexpr (t_wb || !t_pre)
+            {
+                if constexpr (t_pre)
+                {
+                    // writeback address has already been computed
+                    m_regSet[rn] = transferAddr;
+                }
+                else
+                {
+                    m_regSet[rn] = t_up ? baseAddr + offset : baseAddr - offset;
+                }
             }
 
             if (pcTransfer)
@@ -709,9 +810,10 @@ namespace emulator
         #pragma GCC diagnostic push
         #pragma GCC diagnostic ignored "-Wshadow"
 
-        static constexpr auto m_armLUT = ([]()
+        template <typename T>
+        using ARMTable_t = decltype([]() consteval
         {
-            std::array<int(CPU::*)(std::uint32_t), 4096> lut{};
+            std::array<int(T::*)(std::uint32_t), 4096> lut{};
 
             /*
                 original instruction: 32 bits
@@ -726,27 +828,41 @@ namespace emulator
 
                 if constexpr ((hash >> 9) == 0b000)
                 {
-                    if constexpr ((hash & 0x1F) == 0b11111)
+                    if constexpr ((hash & 0x1D) == 0b11101)
                     {
-                        lut[hash] = &CPU::memoryDataTransfer<
-                            (hash >> 8) & 1,
-                            (hash >> 7) & 1,
-                            (hash >> 6) & 1,
-                            (hash >> 5) & 1,
-                            (hash >> 4) & 1,
-                            (hash >> 1) & 3
-                        >;
+                        if constexpr ((((hash >> 8) & 1) == 1) || (((hash >> 5) & 1) == 0))
+                        {
+                            lut[hash] = &T::template memoryDataTransfer<
+                                (hash >> 8) & 1,
+                                (hash >> 7) & 1,
+                                (hash >> 6) & 1,
+                                (hash >> 5) & 1,
+                                (hash >> 4) & 1,
+                                (hash >> 1) & 3
+                            >;
+                        }
                     }
-
-                    // TODO
-
+                    else if constexpr ((hash & 0xF) == 0b1011)
+                    {
+                        if constexpr ((((hash >> 8) & 1) == 1) || (((hash >> 5) & 1) == 0))
+                        {
+                            lut[hash] = &T::template memoryDataTransfer<
+                                (hash >> 8) & 1,
+                                (hash >> 7) & 1,
+                                (hash >> 6) & 1,
+                                (hash >> 5) & 1,
+                                (hash >> 4) & 1,
+                                (hash >> 1) & 3
+                            >;
+                        }
+                    }
                     else if constexpr (((hash >> 7) & 3) == 0b10)
                     {
                         if constexpr (((hash >> 4) & 3) == 0b00)
                         {
                             if constexpr ((hash & 0xF) == 0b0000)
                             {
-                                lut[hash] = &CPU::psrTransfer<
+                                lut[hash] = &T::template psrTransfer<
                                     (hash >> 9) & 1,
                                     (hash >> 6) & 1,
                                     (hash >> 5) & 1
@@ -759,7 +875,7 @@ namespace emulator
                         }
                         else if constexpr (((hash >> 4) & 3) == 0b10 && (hash & 0xF) == 0b0000)
                         {
-                            lut[hash] = &CPU::psrTransfer<
+                            lut[hash] = &T::template psrTransfer<
                                 (hash >> 9) & 1,
                                 (hash >> 6) & 1,
                                 (hash >> 5) & 1
@@ -773,7 +889,7 @@ namespace emulator
                     {
                         if constexpr (((hash >> 4) & 3) == 0b10)
                         {
-                            lut[hash] = &CPU::psrTransfer<
+                            lut[hash] = &T::template psrTransfer<
                                 (hash >> 9) & 1,
                                 (hash >> 6) & 1,
                                 (hash >> 5) & 1
@@ -786,7 +902,7 @@ namespace emulator
                         }
                         else
                         {
-                            lut[hash] = &CPU::dataProcessing<
+                            lut[hash] = &T::template dataProcessing<
                                 (hash >> 9) & 1,
                                 (hash >> 5) & 0xF,
                                 (hash >> 4) & 1,
@@ -797,7 +913,7 @@ namespace emulator
                     }
                     else
                     {
-                        lut[hash] = &CPU::dataProcessing<
+                        lut[hash] = &T::template dataProcessing<
                             (hash >> 9) & 1,
                             (hash >> 5) & 0xF,
                             (hash >> 4) & 1,
@@ -806,9 +922,39 @@ namespace emulator
                         >;
                     }
                 }
+                else if constexpr ((hash >> 9) == 0b010)
+                {
+                    if constexpr ((((hash >> 8) & 1) == 1) || (((hash >> 5) & 1) == 0))
+                    {
+                        lut[hash] = &T::template singleDataTransfer<
+                            (hash >> 9) & 1,
+                            (hash >> 8) & 1,
+                            (hash >> 7) & 1,
+                            (hash >> 6) & 1,
+                            (hash >> 5) & 1,
+                            (hash >> 4) & 1,
+                            static_cast<ShiftType>((hash >> 1) & 3)
+                        >;
+                    }
+                }
+                else if constexpr ((hash >> 9) == 0b011 && (hash & 1) == 0)
+                {
+                    if constexpr ((((hash >> 8) & 1) == 1) || (((hash >> 5) & 1) == 0))
+                    {
+                        lut[hash] = &T::template singleDataTransfer<
+                            (hash >> 9) & 1,
+                            (hash >> 8) & 1,
+                            (hash >> 7) & 1,
+                            (hash >> 6) & 1,
+                            (hash >> 5) & 1,
+                            (hash >> 4) & 1,
+                            static_cast<ShiftType>((hash >> 1) & 3)
+                        >;
+                    }
+                }
                 else if constexpr ((hash >> 9) == 0b100)
                 {
-                    lut[hash] = &CPU::blockDataTransfer<
+                    lut[hash] = &T::template blockDataTransfer<
                         (hash >> 8) & 1,
                         (hash >> 7) & 1,
                         (hash >> 6) & 1,
@@ -818,12 +964,14 @@ namespace emulator
                 }
                 else if constexpr ((hash >> 9) == 0b101)
                 {
-                    lut[hash] = &CPU::branch<(hash >> 8) & 1>;
+                    lut[hash] = &T::template branch<(hash >> 8) & 1>;
                 }
             }
 
             return lut;
-        })();
+        });
+
+        static constexpr auto m_armLUT = ARMTable_t<CPU>{}();
 
         static constexpr auto m_thumbLUT = ([]()
         {
