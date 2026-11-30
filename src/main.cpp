@@ -1,19 +1,19 @@
 #include <print>
 
-#include "gui/gui.hpp"
+#include "gui/mainwindow.hpp"
 
 
-int main([[maybe_unused]] int argc, char** argv)
+int main()
 {
     try
     {
-        gui::Window application;
-        application.launchInstance();
+        gui::MainWindow application;
+        application.launchInstance("Gameboy Advance Emulator");
         return EXIT_SUCCESS;
     }
     catch (const std::exception& e)
     {
-        std::println(stderr, "[gba] crashed with exception: ", e.what());
+        std::println(stderr, "[gba] crashed with exception: {}", e.what());
         return EXIT_FAILURE;
     }
     catch (...)
